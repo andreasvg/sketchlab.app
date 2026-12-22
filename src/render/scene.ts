@@ -38,6 +38,7 @@ import {
   H_PED,
   layerFade,
   layerOf,
+  liftOf,
 } from "./shading";
 import {
   createNodeView,
@@ -47,6 +48,7 @@ import {
   updateNodeView,
 } from "./shapeView";
 import { createFramePhases, RenderPerfRecorder, timePhase, type RenderFrameStats, type RenderPerfSummary } from "./perfStats";
+import { compareStack, computeStacking, type StackKey, type Stacking } from "./stacking";
 import { isBatchablePedestal, PedestalBatch, type BatchNode } from "./pedestalBatch";
 import { syncLayerOrder } from "./renderOrder";
 import { EdgeSpatialIndex } from "./edgeSpatialIndex";
@@ -77,13 +79,17 @@ class Scene {
   private shapeIndex = new ShapeSpatialIndex();
   private edgeIndex = new EdgeSpatialIndex();
   private edgeSiblingIndex: EdgeSiblingIndex | null = null;
-  private pedestalBatch!: PedestalBatch;
+  /** one batch per floor, so floors composite in order */
+  private pedestalBatches = new Map<number, PedestalBatch>();
 
   /** bumped on every camera change; views reproject lazily when their epoch lags */
   private cameraEpoch = 0;
   private pedestalBatchEpoch = -1;
   private pedestalBatchDirty = true;
-  private batchableNodeIds = new Set<ID>();
+  /** nodes drawn by a pedestal batch instead of their own container */
+  private batchedNodeIds = new Set<ID>();
+  private stacking: Stacking = { levels: new Map(), bases: new Set(), overlapping: new Set() };
+  private stackingDirty = true;
   private pedestalVisibleIds = new Set<ID>();
   private visibleEdgeIds = new Set<ID>();
   private visibilityDirty = true;
@@ -129,8 +135,6 @@ class Scene {
 
     this.world = new Container(); // kept as an identity-transformed parent for items
     this.itemLayer = new Container();
-    this.pedestalBatch = new PedestalBatch();
-    this.itemLayer.addChild(this.pedestalBatch.container);
     this.labelLayer = new Container();
     this.world.addChild(this.itemLayer, this.labelLayer);
 
@@ -382,7 +386,7 @@ class Scene {
       const s = doc.board.shapes[id];
       if (!s) continue;
       const shown = !this.isFloorHidden(floorOf(s)) && !v.culled;
-      v.container.visible = shown && !isBatchablePedestal(s);
+      v.container.visible = shown && !this.batchedNodeIds.has(id);
       v.labelContainer.visible = shown;
       if (!shown) continue;
       const dist = multi ? Math.abs(floorOf(s) - this.activeLayer) : 0;
@@ -526,9 +530,10 @@ class Scene {
     this.animateNextFrame = animateShaderEdges;
     if (animateShaderEdges) updateFlowPulseShaderTime(now);
     timePhase(phases, "syncBoard", () => this.syncBoardBounds());
-    const reprojected = timePhase(phases, "reproject", () =>
-      this.reprojectStale(),
-    );
+    const reprojected = timePhase(phases, "reproject", () => {
+      this.syncStacking();
+      return this.reprojectStale();
+    });
     timePhase(phases, "visibility", () => {
       if (!this.visibilityDirty) return;
       this.applyActiveDim(); // fade off-floor tokens toward the active layer
@@ -545,7 +550,13 @@ class Scene {
       if (this.overlayRenderer) this.overlayRenderer(this.overlay);
     });
     timePhase(phases, "pixi", () => this.app.render());
-    const batchStats = this.pedestalBatch.getStats();
+    const batchStats = { batchVertices: 0, batchMeshes: 0, batchUploadBytes: 0 };
+    for (const batch of this.pedestalBatches.values()) {
+      const s = batch.getStats();
+      batchStats.batchVertices += s.batchVertices;
+      batchStats.batchMeshes += s.batchMeshes;
+      batchStats.batchUploadBytes += s.batchUploadBytes;
+    }
     const collectDetailedStats = this.perfListeners.size > 0;
     const visibleNodes = collectDetailedStats ? this.countVisibleNodes() : undefined;
     const hitTestMs = this.hitTestMsSinceLastFrame;
@@ -594,7 +605,7 @@ class Scene {
     let edges = 0;
     for (const [id, view] of this.nodeViews) {
       const s = doc.board.shapes[id];
-      if (s && isBatchablePedestal(s)) {
+      if (s && this.batchedNodeIds.has(id)) {
         view.epoch = this.cameraEpoch;
         continue;
       }
@@ -666,9 +677,10 @@ class Scene {
     const indexedBounds = boardViewportBounds(proj, viewport, this.contentHeightRange());
     const indexedShapes = indexedBounds ? this.shapeIndex.queryRect(indexedBounds) : Object.values(doc.board.shapes);
     const nextVisibleIds = new Set<ID>();
-    const nodes: BatchNode[] = [];
+    const nodesByFloor = new Map<number, BatchNode[]>();
+    let count = 0;
     for (const s of indexedShapes) {
-      if (!this.batchableNodeIds.has(s.id)) continue;
+      if (!this.batchedNodeIds.has(s.id)) continue;
       if (this.isFloorHidden(floorOf(s))) continue;
       const view = this.nodeViews.get(s.id);
       if (!view) continue;
@@ -680,6 +692,10 @@ class Scene {
       if (s.text) reprojectNodeLabelView(view, s, proj);
       const dist = multi ? Math.abs(floorOf(s) - this.activeLayer) : 0;
       nextVisibleIds.add(s.id);
+      const floor = floorOf(s);
+      let nodes = nodesByFloor.get(floor);
+      if (!nodes) nodesByFloor.set(floor, (nodes = []));
+      count++;
       nodes.push({
         shape: s,
         alpha: layerFade(dist),
@@ -697,7 +713,7 @@ class Scene {
     // A dirty batch can come from a layer/shape-style change, so clean up any
     // batchable node whose floor is hidden even if it was not visible last frame.
     if (this.visibilityDirty) {
-      for (const id of this.batchableNodeIds) {
+      for (const id of this.batchedNodeIds) {
         if (nextVisibleIds.has(id)) continue;
         const s = doc.board.shapes[id];
         if (!s || !this.isFloorHidden(floorOf(s))) continue;
@@ -708,42 +724,119 @@ class Scene {
         view.labelContainer.visible = false;
       }
     }
-    this.pedestalBatch.update(nodes, proj);
+    for (const [floor, nodes] of nodesByFloor) {
+      let batch = this.pedestalBatches.get(floor);
+      if (!batch) {
+        batch = new PedestalBatch();
+        this.pedestalBatches.set(floor, batch);
+        this.itemLayer.addChild(batch.container);
+        this.sortDirty = true;
+      }
+      if (!batch.visible) this.sortDirty = true; // re-enters the item stack
+      batch.update(nodes, proj);
+    }
+    for (const [floor, batch] of this.pedestalBatches) {
+      if (!nodesByFloor.has(floor)) batch.update([], proj);
+    }
     this.pedestalVisibleIds = nextVisibleIds;
     this.pedestalBatchDirty = false;
     this.pedestalBatchEpoch = this.cameraEpoch;
-    return nodes.length;
+    return count;
   }
 
   /**
-   * Painter's order for the perspective scene. Primary key is the named floor
-   * (`layer`). Within a floor, true eye-space depth wins (farther first) — and
-   * Bring/Send Front/Back nudge a shape's within-floor `lift`, which feeds into
-   * that depth via elevation. Edges sit behind nodes on an exact tie.
+   * Refresh which shapes rest on which, and with it which nodes can be batched.
+   * A batch paints grouped by color, so it can only hold tokens nothing else
+   * overlaps; stacked or lifted ones draw individually in stack order.
    */
+  private syncStacking(): void {
+    if (!this.stackingDirty) return;
+    this.stackingDirty = false;
+    this.stacking = computeStacking(this.shapeIndex.values(), doc.board.order);
+    this.sortDirty = true;
+    const next = new Set<ID>();
+    for (const s of this.shapeIndex.values()) {
+      if (isBatchablePedestal(s) && !liftOf(s) && !this.stacking.overlapping.has(s.id)) next.add(s.id);
+    }
+    for (const [id, view] of this.nodeViews) {
+      if (next.has(id) === this.batchedNodeIds.has(id)) continue;
+      this.pedestalBatchDirty = true;
+      this.visibilityDirty = true;
+      if (next.has(id)) {
+        view.culled = true; // until the batch pass finds it on screen
+        view.container.visible = false;
+        view.labelContainer.visible = false;
+      } else {
+        this.pedestalVisibleIds.delete(id);
+        view.epoch = -1; // its own geometry went stale while batched
+      }
+    }
+    this.batchedNodeIds = next;
+  }
+
+  private shapeStackKey(s: Shape, proj: Projector): StackKey {
+    return {
+      layer: layerOf(s),
+      lift: liftOf(s),
+      level: this.stacking.levels.get(s.id) ?? 0,
+      base: this.stacking.bases.has(s.id) || this.batchedNodeIds.has(s.id),
+      depth: depthAtBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED),
+      isEdge: false,
+    };
+  }
+
+  /**
+   * An edge takes the lowest floor it touches, and on that floor the stacking of
+   * its highest end — so a connector between items on a box stays above the box.
+   */
+  private edgeStackKey(e: Edge, geo: ReturnType<typeof resolveEdgeGeometry>, proj: Projector): StackKey {
+    const layer = this.edgeLayer(e);
+    let lift = -Infinity;
+    let level = 0;
+    const consider = (nextLift: number, nextLevel: number): void => {
+      if (nextLift < lift || (nextLift === lift && nextLevel <= level)) return;
+      lift = nextLift;
+      level = nextLevel;
+    };
+    for (const id of [e.from, e.to]) {
+      const s = id ? doc.board.shapes[id] : undefined;
+      if (!s) consider(0, 0);
+      else if (layerOf(s) === layer) consider(liftOf(s), this.stacking.levels.get(s.id) ?? 0);
+    }
+    return {
+      layer,
+      lift: Number.isFinite(lift) ? lift : 0,
+      level,
+      base: false,
+      depth: Math.min(
+        depthAtBoard(proj, geo.p1.x, geo.p1.y, 0),
+        depthAtBoard(proj, geo.p2.x, geo.p2.y, 0),
+      ),
+      isEdge: true,
+    };
+  }
+
+  /** Paint order for the scene; see compareStack for the rules hit-testing shares. */
   private depthSort(): number {
     const proj = getActiveProjector();
-    type Entry = { container: Container; layer: number; depth: number; isEdge: boolean };
+    type Entry = StackKey & { container: Container };
     const entries: Entry[] = [];
-    if (this.pedestalBatch.visible) {
+    for (const [layer, batch] of this.pedestalBatches) {
+      if (!batch.visible) continue;
       entries.push({
-        container: this.pedestalBatch.container,
-        layer: this.activeLayer,
-        depth: Number.POSITIVE_INFINITY,
+        container: batch.container,
+        layer,
+        lift: 0,
+        level: 0,
+        base: true,
+        depth: Number.MAX_VALUE,
         isEdge: false,
       });
     }
     for (const [id, view] of this.nodeViews) {
       const s = doc.board.shapes[id];
-      if (!s) continue;
-      if (view.culled) continue;
-      if (isBatchablePedestal(s)) continue;
-      entries.push({
-        container: view.container,
-        layer: layerOf(s),
-        depth: depthAtBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED),
-        isEdge: false,
-      });
+      if (!s || view.culled || this.batchedNodeIds.has(id)) continue;
+      entries.push({ container: view.container, ...this.shapeStackKey(s, proj) });
     }
     let edgeSiblingIndex: EdgeSiblingIndex | undefined;
     for (const [id, view] of this.edgeViews) {
@@ -752,35 +845,19 @@ class Scene {
       if (view.culled) continue;
       edgeSiblingIndex ??= this.getEdgeSiblingIndex();
       const geo = resolveEdgeGeometry(doc.board.edges, doc.board.shapes, e, edgeSiblingIndex);
-      const depth = Math.min(
-        depthAtBoard(proj, geo.p1.x, geo.p1.y, 0),
-        depthAtBoard(proj, geo.p2.x, geo.p2.y, 0),
-      );
-      entries.push({ container: view.container, layer: this.edgeLayer(e), depth, isEdge: true });
+      entries.push({ container: view.container, ...this.edgeStackKey(e, geo, proj) });
     }
-    entries.sort((a, b) => {
-      if (a.layer !== b.layer) return a.layer - b.layer; // lower layer → behind
-      const dd = b.depth - a.depth; // within a layer: farthest first
-      if (Math.abs(dd) > 1e-6) return dd;
-      return (a.isEdge ? 0 : 1) - (b.isEdge ? 0 : 1); // edges behind nodes on a tie
-    });
+    entries.sort(compareStack);
     syncLayerOrder(this.itemLayer, entries.map((e) => e.container));
-    const labels = [];
+    const labels: Entry[] = [];
     for (const [id, view] of this.nodeViews) {
       const s = doc.board.shapes[id];
       if (!s) continue;
       if (view.culled) continue;
       if (!s.text || view.labelHidden || !view.textMesh) continue;
-      labels.push({
-        container: view.labelContainer,
-        layer: layerOf(s),
-        depth: depthAtBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED),
-      });
+      labels.push({ container: view.labelContainer, ...this.shapeStackKey(s, proj) });
     }
-    labels.sort((a, b) => {
-      if (a.layer !== b.layer) return a.layer - b.layer;
-      return b.depth - a.depth;
-    });
+    labels.sort(compareStack);
     syncLayerOrder(this.labelLayer, labels.map((e) => e.container));
     return entries.length + labels.length;
   }
@@ -820,13 +897,8 @@ class Scene {
     this.sortDirty = true;
     this.pedestalBatchDirty = true;
     const view = createNodeView(s, () => this.requestRender());
-    if (isBatchablePedestal(s)) {
-      this.batchableNodeIds.add(id);
-      view.culled = true;
-      view.container.visible = false;
-      view.labelContainer.visible = false;
-    }
-    view.epoch = this.cameraEpoch;
+    this.stackingDirty = true;
+    view.epoch = -1; // syncStacking decides next frame whether it's batched
     this.nodeViews.set(id, view);
     this.shapeIndex.upsert(s);
     this.itemLayer.addChild(view.container);
@@ -844,14 +916,12 @@ class Scene {
     this.pedestalBatchDirty = true;
     updateNodeView(view, s, () => this.requestRender());
     this.shapeIndex.upsert(s);
-    if (isBatchablePedestal(s)) {
-      this.batchableNodeIds.add(id);
+    this.stackingDirty = true;
+    if (this.batchedNodeIds.has(id)) {
       view.culled = true;
       view.container.visible = false;
       view.labelContainer.visible = false;
     } else {
-      this.batchableNodeIds.delete(id);
-      this.pedestalVisibleIds.delete(id);
       const shown = !this.isFloorHidden(floorOf(s)) && isShapeInViewport(s, getActiveProjector(), this.screenSize());
       view.culled = !shown;
       view.container.visible = shown;
@@ -888,14 +958,16 @@ class Scene {
       this.nodeViews.delete(id);
     }
     this.shapeIndex.remove(id);
-    this.batchableNodeIds.delete(id);
+    this.batchedNodeIds.delete(id);
+    this.stackingDirty = true;
     this.pedestalVisibleIds.delete(id);
     this.nodeEdges.delete(id);
     this.requestRender();
   }
 
-  /** Re-sort paint order. Under perspective this is depth-driven, not z-stack. */
+  /** Re-sort paint order. */
   reorder(): void {
+    this.stackingDirty = true;
     this.sortDirty = true;
     this.requestRender();
   }
@@ -1050,13 +1122,14 @@ class Scene {
     this.edgeViews.clear();
     this.nodeEdges.clear();
     this.directedEdges.clear();
-    this.batchableNodeIds.clear();
+    this.batchedNodeIds.clear();
+    this.stackingDirty = true;
     this.pedestalVisibleIds.clear();
     this.visibleEdgeIds.clear();
     this.shapeIndex.clear();
     this.edgeIndex.clear();
     this.edgeSiblingIndex = null;
-    this.pedestalBatch.clear();
+    for (const batch of this.pedestalBatches.values()) batch.clear();
     this.pedestalBatchEpoch = -1;
     this.pedestalBatchDirty = true;
     this.lastBoardBounds = null;
@@ -1066,7 +1139,6 @@ class Scene {
     this.visibilityDirty = true;
     this.sortDirty = true;
     this.itemLayer.removeChildren();
-    this.itemLayer.addChild(this.pedestalBatch.container);
     this.labelLayer.removeChildren();
   }
 
@@ -1081,16 +1153,7 @@ class Scene {
   // within-floor stack nudge), so a ground footprint no longer sits under the
   // visible token. We instead test the screen point against each token's
   // projected TOP face, and edges against their projected path. The frontmost
-  // candidate wins — same key the painter uses: higher floor first, then nearer
-  // depth (lift feeds into depth), then node-over-edge.
-  private isMoreFront(
-    a: { layer: number; depth: number; isEdge: boolean },
-    b: { layer: number; depth: number; isEdge: boolean },
-  ): boolean {
-    if (a.layer !== b.layer) return a.layer > b.layer;
-    if (Math.abs(a.depth - b.depth) > 1e-6) return a.depth < b.depth; // nearer wins
-    return !a.isEdge && b.isEdge; // node beats edge on a tie
-  }
+  // candidate wins by compareStack — the same key the painter uses.
 
   /** Screen polygon of a shape's clickable top face, projected at its floor elevation. */
   private shapeTopPoly(s: Shape, proj: Projector): Pt[] {
@@ -1147,15 +1210,16 @@ class Scene {
   hitTestShape(sp: Pt, activeOnly = false): ID | null {
     const start = performance.now();
     try {
+      this.syncStacking();
       const proj = getActiveProjector();
       let bestId: ID | null = null;
-      let best: { layer: number; depth: number; isEdge: boolean } | null = null;
+      let best: StackKey | null = null;
       for (const s of this.shapeIndex.values()) {
         if (this.isFloorHidden(floorOf(s))) continue;
         if (activeOnly && floorOf(s) !== this.activeLayer) continue;
         if (!this.shapeHit(s, sp, proj)) continue;
-        const cand = { layer: layerOf(s), depth: depthAtBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED), isEdge: false };
-        if (!best || this.isMoreFront(cand, best)) {
+        const cand = this.shapeStackKey(s, proj);
+        if (!best || compareStack(cand, best) > 0) {
           best = cand;
           bestId = s.id;
         }
@@ -1212,24 +1276,29 @@ class Scene {
   hitTestTop(sp: Pt, tolPx: number, activeOnly = false): { kind: "shape" | "edge"; id: ID } | null {
     const start = performance.now();
     try {
+      this.syncStacking();
       const proj = getActiveProjector();
       let result: { kind: "shape" | "edge"; id: ID } | null = null;
-      let best: { layer: number; depth: number; isEdge: boolean } | null = null;
+      let best: StackKey | null = null;
       for (const s of this.shapeIndex.values()) {
         if (this.isFloorHidden(floorOf(s))) continue;
         if (activeOnly && floorOf(s) !== this.activeLayer) continue;
         if (!this.shapeHit(s, sp, proj)) continue;
-        const cand = { layer: layerOf(s), depth: depthAtBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED), isEdge: false };
-        if (!best || this.isMoreFront(cand, best)) {
+        const cand = this.shapeStackKey(s, proj);
+        if (!best || compareStack(cand, best) > 0) {
           best = cand;
           result = { kind: "shape", id: s.id };
         }
       }
+      // clicking a token's face means the token, not the end of its own connector —
+      // unless things rest on it, when the connector may run across that face
+      const token = result && !this.stacking.bases.has(result.id) ? result.id : null;
       const edgeSiblingIndex = this.getEdgeSiblingIndex();
       for (const id of this.visibleEdgeIds) {
         const e = doc.board.edges[id];
         const view = this.edgeViews.get(id);
         if (!e || !view || view.culled || this.isEdgeHidden(e)) continue;
+        if (token && (e.from === token || e.to === token)) continue;
         const b = view?.screenBounds;
         if (
           b &&
@@ -1242,12 +1311,8 @@ class Scene {
         }
         if (this.edgeScreenDist(e, sp, proj, edgeSiblingIndex, view) > tolPx) continue;
         const geo = resolveEdgeGeometry(doc.board.edges, doc.board.shapes, e, edgeSiblingIndex);
-        const depth = Math.min(
-          depthAtBoard(proj, geo.p1.x, geo.p1.y, 0),
-          depthAtBoard(proj, geo.p2.x, geo.p2.y, 0),
-        );
-        const cand = { layer: this.edgeLayer(e), depth, isEdge: true };
-        if (!best || this.isMoreFront(cand, best)) {
+        const cand = this.edgeStackKey(e, geo, proj);
+        if (!best || compareStack(cand, best) > 0) {
           best = cand;
           result = { kind: "edge", id: e.id };
         }
@@ -1311,8 +1376,11 @@ class Scene {
     for (const bd of this.floorBadges) bd.texture?.destroy(true);
     this.floorBadges = [];
     this.activeLayer = 0;
-    this.itemLayer.removeChild(this.pedestalBatch.container);
-    this.pedestalBatch.destroy();
+    for (const batch of this.pedestalBatches.values()) {
+      this.itemLayer.removeChild(batch.container);
+      batch.destroy();
+    }
+    this.pedestalBatches.clear();
     this.app.destroy(true, { children: true });
   }
 }
