@@ -71,9 +71,22 @@ export function isShapeInViewport(
   return anyProjected && intersectsViewport(minX, minY, maxX, maxY, viewport, marginPx);
 }
 
+/** World-up span that drawn content occupies. */
+export interface HeightRange {
+  min: number;
+  max: number;
+}
+
+/**
+ * Board-space rectangle covering everything visible in the viewport at any height
+ * within `heights`. The range must include every occupied floor: an elevated token
+ * draws far from its ground footprint, so ground-only bounds would cull it while
+ * it's on screen. Returns null when no finite rectangle covers the view.
+ */
 export function boardViewportBounds(
   proj: Projector,
   viewport: ScreenViewport,
+  heights: HeightRange = { min: 0, max: H_PED },
   marginPx = DEFAULT_MARGIN_PX,
 ): ShapeBounds | null {
   if (
@@ -89,15 +102,15 @@ export function boardViewportBounds(
     [viewport.w + marginPx, viewport.h + marginPx],
     [-marginPx, viewport.h + marginPx],
   ];
-  const heights = [0, H_PED];
   const points: Array<{ wx: number; wy: number }> = [];
-  for (const h of heights) {
+  for (const h of [heights.min, heights.max]) {
     for (const [sx, sy] of corners) {
       const p = unprojectBoardAt(proj, sx, sy, h);
-      if (p) points.push(p);
+      // a corner ray that misses this plane leaves the view unbounded there
+      if (!p) return null;
+      points.push(p);
     }
   }
-  if (points.length < corners.length) return null;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;

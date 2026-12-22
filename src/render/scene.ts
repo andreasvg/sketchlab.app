@@ -27,10 +27,9 @@ import {
   scaleAtBoard,
   setActiveProjector,
   toProjCamera,
-  unprojectBoardAt,
 } from "./projection";
 import { createFloorLabelTexture, floorLabelKey } from "./floorLabel";
-import { boardViewportBounds, isShapeInViewport } from "./culling";
+import { boardViewportBounds, type HeightRange, isShapeInViewport } from "./culling";
 import {
   elevationOf,
   floorElevation,
@@ -227,6 +226,25 @@ class Scene {
     let m = 0;
     for (const s of Object.values(doc.board.shapes)) m = Math.max(m, s.layer ?? 0);
     return m;
+  }
+
+  /** Lowest/highest world-up height any token or edge is drawn at, for viewport culling. */
+  private contentHeightRange(): HeightRange {
+    let min = 0;
+    let max = H_PED;
+    for (const s of this.shapeIndex.values()) {
+      const base = elevationOf(s);
+      min = Math.min(min, base);
+      max = Math.max(max, base + H_PED);
+    }
+    // anchored ends ride their shape's height; a free end floats on the edge's floor
+    for (const id of this.edgeViews.keys()) {
+      const e = doc.board.edges[id];
+      if (e && (e.from === undefined || e.to === undefined)) {
+        max = Math.max(max, floorElevation(floorOf(e)) + H_ARROW);
+      }
+    }
+    return { min, max };
   }
 
   /** Number of floors to render: the named list, occupied shapes, or 1 (minimum). */
@@ -591,7 +609,7 @@ class Scene {
       view.epoch = this.cameraEpoch;
       nodes++;
     }
-    const indexedBounds = boardViewportBounds(proj, viewport);
+    const indexedBounds = boardViewportBounds(proj, viewport, this.contentHeightRange());
     const candidateEdgeIds = indexedBounds ? this.edgeIndex.queryRect(indexedBounds) : this.edgeIndex.allIds();
     const nextVisibleEdgeIds = new Set<ID>();
     const edgeSiblingIndex = candidateEdgeIds.length ? this.getEdgeSiblingIndex() : undefined;
@@ -645,7 +663,7 @@ class Scene {
     if (!this.pedestalBatchDirty && this.pedestalBatchEpoch === this.cameraEpoch) return 0;
     const multi = this.floorCount() > 1;
     const viewport = this.screenSize();
-    const indexedBounds = boardViewportBounds(proj, viewport);
+    const indexedBounds = boardViewportBounds(proj, viewport, this.contentHeightRange());
     const indexedShapes = indexedBounds ? this.shapeIndex.queryRect(indexedBounds) : Object.values(doc.board.shapes);
     const nextVisibleIds = new Set<ID>();
     const nodes: BatchNode[] = [];
@@ -1122,69 +1140,17 @@ class Scene {
     return inside;
   }
 
-  private shapeCandidatesAtScreenPoint(sp: Pt, proj: Projector, tolPx: number): Shape[] {
-    const heights = [0, H_PED];
-    const seen = new Set<ID>();
-    const candidates: Shape[] = [];
-    for (const h of heights) {
-      const p = unprojectBoardAt(proj, sp.x, sp.y, h);
-      if (!p) continue;
-      const scale = Math.max(0.05, scaleAtBoard(proj, p.wx, p.wy, h));
-      const radius = Math.max(256, tolPx / scale + 256);
-      for (const shape of this.shapeIndex.queryPoint(p.wx, p.wy, radius)) {
-        if (seen.has(shape.id)) continue;
-        seen.add(shape.id);
-        candidates.push(shape);
-      }
-    }
-    return candidates.length ? candidates : this.shapeIndex.all();
-  }
-
-  private shapeCandidatesInScreenRect(
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    proj: Projector,
-  ): Shape[] {
-    const rx0 = Math.min(x0, x1);
-    const ry0 = Math.min(y0, y1);
-    const rx1 = Math.max(x0, x1);
-    const ry1 = Math.max(y0, y1);
-    const heights = [0, H_PED];
-    const points: Array<{ wx: number; wy: number }> = [];
-    for (const h of heights) {
-      for (const [sx, sy] of [
-        [rx0, ry0],
-        [rx1, ry0],
-        [rx1, ry1],
-        [rx0, ry1],
-      ] as Array<[number, number]>) {
-        const p = unprojectBoardAt(proj, sx, sy, h);
-        if (p) points.push(p);
-      }
-    }
-    if (points.length < 4) return this.shapeIndex.all();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const p of points) {
-      minX = Math.min(minX, p.wx);
-      minY = Math.min(minY, p.wy);
-      maxX = Math.max(maxX, p.wx);
-      maxY = Math.max(maxY, p.wy);
-    }
-    return this.shapeIndex.queryRect({ minX, minY, maxX, maxY });
-  }
-
+  // Hit tests walk every shape rather than pre-filtering through the (ground-plane)
+  // spatial index: a token's screen position depends on its floor, floor spread and
+  // lift, so an index lookup must know every occupied height or it silently misses
+  // elevated tokens. These run once per click, so the linear scan is cheap.
   hitTestShape(sp: Pt, activeOnly = false): ID | null {
     const start = performance.now();
     try {
       const proj = getActiveProjector();
       let bestId: ID | null = null;
       let best: { layer: number; depth: number; isEdge: boolean } | null = null;
-      for (const s of this.shapeCandidatesAtScreenPoint(sp, proj, 8)) {
+      for (const s of this.shapeIndex.values()) {
         if (this.isFloorHidden(floorOf(s))) continue;
         if (activeOnly && floorOf(s) !== this.activeLayer) continue;
         if (!this.shapeHit(s, sp, proj)) continue;
@@ -1249,7 +1215,7 @@ class Scene {
       const proj = getActiveProjector();
       let result: { kind: "shape" | "edge"; id: ID } | null = null;
       let best: { layer: number; depth: number; isEdge: boolean } | null = null;
-      for (const s of this.shapeCandidatesAtScreenPoint(sp, proj, tolPx)) {
+      for (const s of this.shapeIndex.values()) {
         if (this.isFloorHidden(floorOf(s))) continue;
         if (activeOnly && floorOf(s) !== this.activeLayer) continue;
         if (!this.shapeHit(s, sp, proj)) continue;
@@ -1302,7 +1268,7 @@ class Scene {
       const ry1 = Math.max(y0, y1);
       const proj = getActiveProjector();
       const out: ID[] = [];
-      for (const s of this.shapeCandidatesInScreenRect(x0, y0, x1, y1, proj)) {
+      for (const s of this.shapeIndex.values()) {
         if (this.isFloorHidden(floorOf(s))) continue;
         if (activeOnly && floorOf(s) !== this.activeLayer) continue;
         const c = projectBoard(proj, s.x + s.w / 2, s.y + s.h / 2, elevationOf(s) + H_PED);

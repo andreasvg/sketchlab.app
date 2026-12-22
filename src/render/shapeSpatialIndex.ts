@@ -97,17 +97,9 @@ export class ShapeSpatialIndex {
     return out;
   }
 
-  queryPoint(x: number, y: number, radius: number): Shape[] {
-    return this.queryRect({
-      minX: x - radius,
-      minY: y - radius,
-      maxX: x + radius,
-      maxY: y + radius,
-    });
-  }
-
-  all(): Shape[] {
-    return [...this.shapes.values()];
+  /** Every indexed shape, in no particular order. */
+  values(): IterableIterator<Shape> {
+    return this.shapes.values();
   }
 
   private scanRect(rect: ShapeBounds): Shape[] {

@@ -279,6 +279,34 @@ describe("render performance instrumentation", () => {
     expect(boardViewportBounds(projector, { w: 1440, h: 900 })).toBeNull();
   });
 
+  it("covers on-screen tokens on every occupied floor in the viewport bounds", () => {
+    const viewport = { w: 1440, h: 900 };
+    const projector = createProjector(
+      { focusX: 0, focusY: 0, distance: 1200, pitch: Math.PI / 3, zoom: 1 },
+      viewport,
+    );
+    for (const layer of [0, 1, 2, 3]) {
+      const top = floorElevation(layer) + H_PED;
+      const bounds = boardViewportBounds(projector, viewport, { min: 0, max: floorElevation(3) + H_PED })!;
+      expect(bounds).not.toBeNull();
+      for (const [sx, sy] of [[0, 0], [1440, 0], [1440, 900], [0, 900], [720, 450]]) {
+        const p = unprojectBoardAt(projector, sx, sy, top)!;
+        expect(p.wx).toBeGreaterThanOrEqual(bounds.minX);
+        expect(p.wx).toBeLessThanOrEqual(bounds.maxX);
+        expect(p.wy).toBeGreaterThanOrEqual(bounds.minY);
+        expect(p.wy).toBeLessThanOrEqual(bounds.maxY);
+      }
+    }
+  });
+
+  it("falls back from viewport bounds when a floor rises above the camera", () => {
+    const projector = createProjector(
+      { focusX: 0, focusY: 0, distance: 1200, pitch: Math.PI / 3, zoom: 1 },
+      { w: 1440, h: 900 },
+    );
+    expect(boardViewportBounds(projector, { w: 1440, h: 900 }, { min: 0, max: 5000 })).toBeNull();
+  });
+
   it("uses a spatial index to narrow mostly-offscreen edge candidates", () => {
     const edgeRecord: Record<string, Edge> = {};
     const index = new EdgeSpatialIndex();
