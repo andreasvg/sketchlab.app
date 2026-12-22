@@ -54,6 +54,11 @@ import { syncLayerOrder } from "./renderOrder";
 import { EdgeSpatialIndex } from "./edgeSpatialIndex";
 import { ShapeSpatialIndex, type ShapeBounds } from "./shapeSpatialIndex";
 
+/** Space kept around the content on each side, as a fraction of its width/height. */
+const BOARD_MARGIN = 0.2;
+/** Smallest margin (world units), so a board with one small shape still has a floor. */
+const MIN_BOARD_MARGIN = 120;
+
 class Scene {
   app!: Application;
   private world!: Container;
@@ -186,7 +191,7 @@ class Scene {
 
   /**
    * The FINITE board rectangle (a fixed object in world space, independent of the
-   * camera/zoom), sized to the content plus a generous margin. Because it doesn't
+   * camera/zoom), sized to the content plus a margin. Because it doesn't
    * scale with zoom, zooming just shrinks/grows the whole board uniformly instead
    * of extending the floor toward the horizon.
    */
@@ -203,8 +208,8 @@ class Scene {
       maxX = Math.max(maxX, s.x + s.w);
       maxY = Math.max(maxY, s.y + s.h);
     }
-    const mx = Math.max(520, (maxX - minX) * 0.45);
-    const my = Math.max(420, (maxY - minY) * 0.45);
+    const mx = Math.max(MIN_BOARD_MARGIN, (maxX - minX) * BOARD_MARGIN);
+    const my = Math.max(MIN_BOARD_MARGIN, (maxY - minY) * BOARD_MARGIN);
     return { minX: minX - mx, minY: minY - my, maxX: maxX + mx, maxY: maxY + my };
   }
 

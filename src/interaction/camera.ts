@@ -26,6 +26,8 @@ const MIN_PITCH = 0.05;
 const MAX_PITCH = (85 * Math.PI) / 180; // keep the horizon out of the working field
 const DEFAULT_PITCH = (60 * Math.PI) / 180; // 30deg tilted from directly above
 const DEFAULT_DISTANCE = 1200;
+/** Closest the focus can be to the board center and still count as off the board. */
+const MIN_OFF_BOARD_DISTANCE = 1000;
 
 /** Number of rendered floors — named layers, or the highest shape layer in use. */
 function floorCount(): number {
@@ -75,8 +77,8 @@ function clampFocus(next: Camera): { focusX: number; focusY: number } {
 /**
  * True once the camera focus has roamed well clear of the board — far enough that
  * it's no longer near the viewport center. The threshold is twice the board's own
- * half-extent from its center (the bounds already carry a generous margin, so this
- * keeps the "Recenter" button hidden while the board is still comfortably in view).
+ * half-extent from its center, with a floor so that a small board doesn't offer
+ * "Recenter" after a slight pan while it's still comfortably in view.
  */
 export function isFocusOffBoard(): boolean {
   const b = scene.getBoardBounds();
@@ -85,7 +87,10 @@ export function isFocusOffBoard(): boolean {
   const cy = (b.minY + b.maxY) / 2;
   const halfW = (b.maxX - b.minX) / 2;
   const halfH = (b.maxY - b.minY) / 2;
-  return Math.abs(c.focusX - cx) > halfW * 2 || Math.abs(c.focusY - cy) > halfH * 2;
+  return (
+    Math.abs(c.focusX - cx) > Math.max(halfW * 2, MIN_OFF_BOARD_DISTANCE) ||
+    Math.abs(c.focusY - cy) > Math.max(halfH * 2, MIN_OFF_BOARD_DISTANCE)
+  );
 }
 
 /** The sole camera writer: clamp, publish, then re-apply the projector + scene. */
