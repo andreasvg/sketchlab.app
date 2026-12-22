@@ -91,8 +91,13 @@ export interface MountedView {
 export async function mountEditor(
   appRoot: HTMLElement,
   board: Board,
-  opts: { shared?: boolean } = {},
+  opts: {
+    shared?: boolean;
+    /** The board is a file in its own window: no board list, name field or browser storage. */
+    desktop?: boolean;
+  } = {},
 ): Promise<MountedView> {
+  const desktop = !!opts.desktop;
   clear(appRoot);
   const host = h("div", { class: "editor__canvas" });
   const editor = h("div", { class: "editor" }, host);
@@ -136,7 +141,7 @@ export async function mountEditor(
 
   let menuBtn!: HTMLButtonElement;
 
-  const boardDrawer = new BoardDrawer(editor, {
+  const boardDrawer = desktop ? null : new BoardDrawer(editor, {
     activeBoardId: board.id,
     onSelect: switchBoard,
     onCreate: () => void createBoard(),
@@ -162,7 +167,7 @@ export async function mountEditor(
       "aria-label": "Boards",
       "aria-expanded": "false",
       html: ICON_MENU,
-      onclick: () => boardDrawer.toggle(),
+      onclick: () => boardDrawer?.toggle(),
     },
   );
 
@@ -349,7 +354,7 @@ export async function mountEditor(
     "div",
     { class: "topbar__slide" },
     h("div", { class: "topbar__group" }, undoBtn, redoBtn),
-    nameInput,
+    desktop ? null : nameInput,
     h("div", { class: "topbar__spacer" }),
     saveCopyBtn,
     aiBtn,
@@ -361,7 +366,7 @@ export async function mountEditor(
     shareBtn,
   );
 
-  const topbar = h("header", { class: "topbar" }, menuBtn, topbarSlide);
+  const topbar = h("header", { class: "topbar" }, desktop ? null : menuBtn, topbarSlide);
 
   // ---- tool rail ----
   const toolbar = h("div", { class: "toolbar" });
@@ -499,13 +504,13 @@ export async function mountEditor(
   // cool cyan key-light bloom + corner vignette to seat the tabletop (topmost, no input)
   editor.appendChild(h("div", { class: "tabletop-vignette" }));
 
-  if (!shared) startAutosave();
+  if (!shared && !desktop) startAutosave();
 
   return {
     destroy() {
       unsubs.forEach((u) => u());
       window.removeEventListener("resize", onResize);
-      boardDrawer.destroy();
+      boardDrawer?.destroy();
       layersPanel.destroy();
       settingsPanel.destroy();
       aiPanel.destroy();

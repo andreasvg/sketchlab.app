@@ -4,5 +4,7 @@
 .claude
 node_modules
 dist
+dist-electron
+release
 launch-pad.toml
 README.md

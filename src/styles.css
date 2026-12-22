@@ -30,6 +30,14 @@ body {
   overflow: hidden;
 }
 
+/* desktop app: labels and buttons aren't selectable text, as in native windows */
+.is-desktop body {
+  user-select: none;
+}
+.is-desktop code {
+  user-select: text;
+}
+
 button {
   font: inherit;
   cursor: pointer;

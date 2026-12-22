@@ -76,5 +76,10 @@ async function render(): Promise<void> {
   }
 }
 
-window.addEventListener("hashchange", () => void render());
-void render();
+if (window.sketchlabDesktop) {
+  const api = window.sketchlabDesktop;
+  void import("./desktop/startDesktop").then(({ startDesktop }) => startDesktop(app, api));
+} else {
+  window.addEventListener("hashchange", () => void render());
+  void render();
+}

@@ -1,25 +1,47 @@
 # Sketch Lab
 
-A fast, browser-only diagram tool (think a tiny Figma/Excalidraw). Draw shapes,
-connect them with auto-snapping lines, drop in icons, and everything auto-saves
-locally. No backend — boards live in IndexedDB and are shareable via a single URL.
+A fast desktop diagram tool (think a tiny Figma/Excalidraw). Draw shapes, connect
+them with auto-snapping lines, and drop in icons. Boards are `.sketchlab` files on
+your disk. macOS is the supported platform for now; Linux and Windows come later.
+
+The same code still builds as a website, where boards live in IndexedDB instead.
 
 ## Stack
 
 - **Rendering:** [PixiJS v8](https://pixijs.com) (WebGL) — GPU-accelerated, render-on-demand.
 - **State:** [nanostores](https://github.com/nanostores/nanostores) — tiny reactive atoms. **No React.**
-- **Persistence:** IndexedDB via `idb-keyval`.
+- **Desktop shell:** Electron, packaged with electron-builder.
+- **Persistence:** `.sketchlab` files on desktop; IndexedDB via `idb-keyval` on the web.
 - **Sharing:** board JSON → `lz-string` compression → query string.
-- **Build:** Vite + TypeScript. Ships as static files (served by nginx in the Dockerfile).
+- **Build:** Vite + TypeScript. The web build ships as static files (served by nginx in the Dockerfile).
 
 ## Commands
 
 ```bash
 npm install
-npm run dev       # local dev server (http://localhost:5173)
-npm run build     # type-check + production build to dist/
-npm run preview   # serve the production build
+npm run dev        # desktop app with hot reload (restart after editing electron/)
+npm start          # desktop app from a production build
+npm run dist:mac   # build "Sketch Lab.app" and a .dmg into release/ (run on a Mac)
+npm test
+
+npm run dev:web    # website dev server (http://localhost:5173)
+npm run build      # type-check + production web build to dist/
+npm run preview    # serve the production web build
 ```
+
+`dist:mac` signs the app ad hoc, which is enough to run it on the Mac that built it.
+Giving it to other people needs an Apple Developer ID and notarization: set
+`build.mac.identity` and `hardenedRuntime` in `package.json`.
+
+## Board files
+
+Each window shows one board, and the file name is the board's name. Once a board has a
+file, edits save to it automatically; a new board asks where to go on the first ⌘S or
+when you close it. If another app changes the file while it's open, Sketch Lab asks
+before replacing it.
+
+A `.sketchlab` file is indented JSON (`src/persistence/boardFile.ts`) with a `version`
+number, so it works well in git. Dropped-in images are embedded.
 
 ## Claude Code skill (generate diagrams into Sketch Lab)
 
@@ -54,15 +76,18 @@ Then restart Claude Code and ask for a Sketch Lab diagram. The agent builds
 ## Architecture
 
 ```
+electron/       main process: windows, file dialogs, reading/writing files (main.ts,
+                files.ts), menu (menu.ts), renderer bridge (preload.cts, api.cts)
 src/
+  desktop/      renderer side of the desktop app: when to save, menu commands
   state/        types, nanostore atoms (store.ts), mutation actions (actions.ts)
   render/       Pixi scene singleton (scene.ts), shape/edge view builders,
                 geometry/snapping math, vector icon registry
   interaction/  controller.ts (pointer/keyboard state machine), camera, viewport,
                 text-editor overlay, "/" icon palette
-  persistence/  IndexedDB (db.ts), autosave, URL share encode/decode
+  persistence/  .sketchlab format (boardFile.ts); web: IndexedDB (db.ts), autosave, URL share
   ui/           dashboard, editor chrome (toolbar/colors/zoom), DOM helpers, router
-  main.ts       hash router: editor (#/board/:id), ?b= board share, ?g= GeneratedGraph import
+  main.ts       starts the desktop app, or on the web a hash router: editor (#/board/:id), ?b= board share, ?g= GeneratedGraph import
 ```
 
 ## Shortcuts

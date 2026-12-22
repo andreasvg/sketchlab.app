@@ -1,13 +1,47 @@
 {
   "name": "sketchlab",
+  "productName": "Sketch Lab",
+  "description": "A fast 3D diagram editor",
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "vite",
+    "dev": "npm run build:electron && node scripts/dev.mjs",
+    "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:electron": "tsc -p electron",
+    "start": "npm run build && npm run build:electron && electron .",
+    "dist:mac": "npm run build && npm run build:electron && electron-builder --mac",
     "test": "vitest run",
     "preview": "vite preview"
+  },
+  "build": {
+    "appId": "app.sketchlab.desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "!node_modules/**"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "sketchlab",
+        "name": "Sketch Lab Board",
+        "role": "Editor",
+        "mimeType": "application/x-sketchlab"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "target": [
+        "dmg"
+      ],
+      "identity": "-",
+      "hardenedRuntime": false
+    }
   },
   "dependencies": {
     "highlight.js": "^11.11.1",
@@ -17,6 +51,9 @@
     "pixi.js": "^8.6.6"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vitest": "^4.1.9"
