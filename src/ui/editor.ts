@@ -209,6 +209,7 @@ export async function mountEditor(
     "button",
     {
       class: "btn btn--accent",
+      style: { display: "none" }, // hidden for now; remove this line to bring it back
       onclick: () => {
         const url = shareUrl(doc.board);
         if (navigator.clipboard) {
