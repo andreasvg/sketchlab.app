@@ -2,6 +2,7 @@ import "pixi.js/unsafe-eval"; // despite the name: lets Pixi run WITHOUT eval, w
 import type { DesktopApi, DesktopCommand } from "../../electron/api.cjs";
 import { fitToContent, zoomBy } from "../interaction/camera";
 import { parseBoardFile, serializeBoard } from "../persistence/boardFile";
+import { groupSelection, ungroupSelection } from "../state/actions";
 import { copySelection, cutSelection, pasteClipboard } from "../state/clipboard";
 import { redo, undo } from "../state/history";
 import { $revision, doc, emptyBoard } from "../state/store";
@@ -66,6 +67,9 @@ export async function startDesktop(root: HTMLElement, api: DesktopApi): Promise<
     // In a text field these mean the field's own typing history.
     undo: () => (focusedField() ? document.execCommand("undo") : undo()),
     redo: () => (focusedField() ? document.execCommand("redo") : redo()),
+    // While typing, these would act on a selection the user isn't looking at.
+    group: () => void (focusedField() || groupSelection()),
+    ungroup: () => void (focusedField() || ungroupSelection()),
     zoomIn: () => zoomBy(1.2),
     zoomOut: () => zoomBy(1 / 1.2),
     zoomToFit: () => fitToContent(),

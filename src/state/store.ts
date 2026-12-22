@@ -1,6 +1,7 @@
 import { atom } from "nanostores";
 import { getFloorStep, getLayerFadeStep } from "../render/shading";
 import { uid } from "../util";
+import { withWholeGroups } from "./groups";
 import { DEFAULT_TEXT_FONT_SIZE } from "./style";
 import type { Board, Camera, SelectionState, ToolName } from "./types";
 
@@ -67,8 +68,9 @@ export function bumpRevision(): void {
   $revision.set($revision.get() + 1);
 }
 
+/** Replace the selection. Picking any member of a group selects the whole group. */
 export function setSelection(shapes: Iterable<string>, edges: Iterable<string>): void {
-  $selection.set({ shapes: new Set(shapes), edges: new Set(edges) });
+  $selection.set(withWholeGroups(doc.board, shapes, edges));
 }
 
 export function clearSelection(): void {

@@ -354,11 +354,10 @@ export const ICONS: IconDef[] = [
     key: "database",
     keywords: ["database", "db", "sql", "storage", "data", "postgres", "mysql", "rds"],
     draw: (p) => {
-      p.ellipse(0.5, 0.26, 0.3, 0.1).stroke();
-      p.move(0.2, 0.26).line(0.2, 0.74).stroke();
-      p.move(0.8, 0.26).line(0.8, 0.74).stroke();
-      p.ellipse(0.5, 0.74, 0.3, 0.1).stroke();
-      p.ellipse(0.5, 0.5, 0.3, 0.1).stroke();
+      // a solid cylinder: only the front halves of the lower rims are visible
+      p.ellipse(0.5, 0.25, 0.28, 0.11).stroke();
+      p.move(0.22, 0.25).line(0.22, 0.75).bez(0.22, 0.9, 0.78, 0.9, 0.78, 0.75).line(0.78, 0.25).stroke();
+      p.move(0.22, 0.5).bez(0.22, 0.65, 0.78, 0.65, 0.78, 0.5).stroke();
     },
   },
   {

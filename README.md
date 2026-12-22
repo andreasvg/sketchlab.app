@@ -95,7 +95,7 @@ src/
 `V` select · `T` text · `R` rectangle · `O` circle · `L` connector line ·
 `A` arrow (directed edge) · `M` move / pan · `/` icon palette (~80 architecture icons) ·
 `⌫`/`Delete` delete selection · `⌘/Ctrl+C/X/V` copy / cut / paste · `⌘/Ctrl+Z` undo ·
-`⌘/Ctrl+Shift+Z` (or `Ctrl+Y`) redo · scroll to pan · ⌘/Ctrl+scroll to zoom · space-drag to pan.
+`⌘/Ctrl+Shift+Z` (or `Ctrl+Y`) redo · `⌘/Ctrl+G` / `⌘/Ctrl+Shift+G` group / ungroup · scroll to pan · ⌘/Ctrl+scroll to zoom · space-drag to pan.
 
 Double-click empty canvas to drop a text object · double-click a shape/line to edit
 its text/label · drop an image file onto the canvas to add it · drag a selected line's

@@ -7,6 +7,8 @@ export type DesktopCommand =
   | "close"
   | "undo"
   | "redo"
+  | "group"
+  | "ungroup"
   | "zoomIn"
   | "zoomOut"
   | "zoomToFit";

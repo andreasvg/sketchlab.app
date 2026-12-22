@@ -9,6 +9,7 @@ const BINDINGS: Array<[string, string]> = [
   ["Tilt camera", "Alt / Option + scroll ↕"],
   ["Rotate (turntable)", "Alt / Option + scroll ↔"],
   ["Spread floors apart", "Layers panel “Floor spread” slider · ⌘/Ctrl + Alt + pinch"],
+  ["Group / ungroup selection", "⌘/Ctrl + G · ⌘/Ctrl + Shift + G"],
   ["Fit board to view", "Fit button (zoom bar)"],
 ];
 

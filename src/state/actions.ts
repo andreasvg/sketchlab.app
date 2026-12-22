@@ -1,3 +1,4 @@
+import { canGroup, canUngroup, selectedItems, topGroup } from "./groups";
 import { center, type Pt, reanchorBend } from "../render/geometry";
 import { measureTextBox } from "../render/measure";
 import { scene } from "../render/scene";
@@ -318,11 +319,19 @@ export function deleteShape(id: ID): void {
 // through `applyLayer` below.
 // ---------------------------------------------------------------------------
 
-/** Highest (`pick=max`) or lowest (`pick=min`) lift among same-floor peers NOT in `ids`. */
-function boundaryLift(ids: Set<ID>, floor: number, pick: "max" | "min"): number {
+/**
+ * Highest (`pick=max`) or lowest (`pick=min`) lift on a floor, among the shapes in
+ * `ids` (`inside`) or among all the others. 0 when there are none.
+ */
+function boundaryLift(
+  ids: Set<ID>,
+  floor: number,
+  pick: "max" | "min",
+  inside = false,
+): number {
   let best = pick === "max" ? -Infinity : Infinity;
   for (const [id, s] of Object.entries(doc.board.shapes)) {
-    if (ids.has(id)) continue;
+    if (ids.has(id) !== inside) continue;
     if ((s.layer ?? 0) !== floor) continue;
     const L = s.lift ?? 0;
     best = pick === "max" ? Math.max(best, L) : Math.min(best, L);
@@ -347,16 +356,34 @@ function applyLift(ids: Iterable<ID>, next: (cur: number, floor: number) => numb
   if (changed) bumpRevision();
 }
 
+/** Shift lifts by one amount per floor, so the shapes keep their order among themselves. */
+function shiftLift(ids: Set<ID>, delta: (floor: number) => number): void {
+  const deltas = new Map<number, number>(); // worked out before any lift changes
+  for (const id of ids) {
+    const floor = doc.board.shapes[id]?.layer ?? 0;
+    if (!deltas.has(floor)) deltas.set(floor, delta(floor));
+  }
+  applyLift(ids, (cur, floor) => cur + (deltas.get(floor) ?? 0));
+}
+
 /** Nudge the selection just above every peer on the same floor. */
 export function bringToFront(ids: Iterable<ID>): void {
   const set = new Set(ids);
-  applyLift(set, (_cur, floor) => boundaryLift(set, floor, "max") + STACK_STEP);
+  shiftLift(
+    set,
+    (floor) =>
+      boundaryLift(set, floor, "max") + STACK_STEP - boundaryLift(set, floor, "min", true),
+  );
 }
 
 /** Nudge the selection just below every peer on the same floor. */
 export function sendToBack(ids: Iterable<ID>): void {
   const set = new Set(ids);
-  applyLift(set, (_cur, floor) => boundaryLift(set, floor, "min") - STACK_STEP);
+  shiftLift(
+    set,
+    (floor) =>
+      boundaryLift(set, floor, "min") - STACK_STEP - boundaryLift(set, floor, "max", true),
+  );
 }
 
 /** Raise the selection one small stack step toward the viewer. */
@@ -540,8 +567,9 @@ export function setLayerHidden(index: number, hidden: boolean): void {
 
   if (hidden) {
     const sel = $selection.get();
-    const kept = [...sel.shapes].filter((id) => (doc.board.shapes[id]?.layer ?? 0) !== index);
-    if (kept.length !== sel.shapes.size) setSelection(kept, sel.edges);
+    retainSelectedShapes(
+      [...sel.shapes].filter((id) => (doc.board.shapes[id]?.layer ?? 0) !== index),
+    );
     if ($activeLayer.get() === index) {
       const next = firstVisibleFloor();
       if (next != null) $activeLayer.set(next);
@@ -584,10 +612,9 @@ export function soloLayer(index: number): void {
   // drop any selection that now sits on a hidden floor, then park the highlight
   // on the isolated (always-visible) floor so new shapes never land out of sight
   const sel = $selection.get();
-  const kept = [...sel.shapes].filter(
-    (id) => !isLayerHidden(doc.board, doc.board.shapes[id]?.layer ?? 0),
+  retainSelectedShapes(
+    [...sel.shapes].filter((id) => !isLayerHidden(doc.board, doc.board.shapes[id]?.layer ?? 0)),
   );
-  if (kept.length !== sel.shapes.size) setSelection(kept, sel.edges);
   $activeLayer.set(index);
 
   scene.refreshLayerVisibility();
@@ -602,16 +629,56 @@ export function cycleActiveLayer(dir: 1 | -1): void {
 }
 
 /**
- * Drop any selected SHAPES that aren't on floor `i` (edges are left alone). Keeps
- * the invariant that only nodes on the active floor can be selected, so switching
- * floors never leaves a now-hidden node showing selection handles.
+ * Narrow the selection to `kept`, a subset of the selected shapes. A group stays
+ * selected as a whole while any of its shapes is kept, and otherwise goes entirely,
+ * edges included. Other edges are left alone.
+ */
+function retainSelectedShapes(kept: ID[]): void {
+  const sel = $selection.get();
+  if (kept.length === sel.shapes.size) return;
+  const groupsOf = (ids: Iterable<ID>) =>
+    new Set([...ids].map((id) => topGroup(doc.board.shapes[id])));
+  const before = groupsOf(sel.shapes);
+  const after = groupsOf(kept);
+  const edges = [...sel.edges].filter((id) => {
+    const g = topGroup(doc.board.edges[id]);
+    return g === undefined || !before.has(g) || after.has(g);
+  });
+  setSelection(kept, edges);
+}
+
+/**
+ * Drop any selected SHAPES that aren't on floor `i` (edges are left alone), so
+ * switching floors never leaves a node on another floor showing selection handles.
+ * A group that reaches onto floor `i` stays selected as a whole.
  */
 export function pruneSelectionToLayer(i: number): void {
+  retainSelectedShapes(
+    [...$selection.get().shapes].filter((id) => (doc.board.shapes[id]?.layer ?? 0) === i),
+  );
+}
+
+/** Tie the selected shapes and edges together so they select and move as a unit. */
+export function groupSelection(): void {
   const sel = $selection.get();
-  if (!sel.shapes.size) return;
-  const kept = [...sel.shapes].filter((id) => (doc.board.shapes[id]?.layer ?? 0) === i);
-  if (kept.length === sel.shapes.size) return;
-  setSelection(kept, sel.edges);
+  if (!canGroup(doc.board, sel)) return;
+  const id = uid();
+  for (const item of selectedItems(doc.board, sel)) item.groups = [...(item.groups ?? []), id];
+  setSelection(sel.shapes, sel.edges); // refresh what depends on being grouped
+  bumpRevision();
+}
+
+/** Break up the selected groups by one level; their members stay selected. */
+export function ungroupSelection(): void {
+  const sel = $selection.get();
+  if (!canUngroup(doc.board, sel)) return;
+  for (const item of selectedItems(doc.board, sel)) {
+    if (!item.groups) continue;
+    if (item.groups.length > 1) item.groups = item.groups.slice(0, -1);
+    else delete item.groups;
+  }
+  setSelection(sel.shapes, sel.edges);
+  bumpRevision();
 }
 
 export function edgesConnectedTo(id: ID): Edge[] {

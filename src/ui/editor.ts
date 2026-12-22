@@ -9,6 +9,7 @@ import { scene } from "../render/scene";
 import * as actions from "../state/actions";
 import { $canRedo, $canUndo, disposeHistory, initHistory, redo, undo } from "../state/history";
 import { $activeLayer, $camera, $selection, $style, $tool, doc } from "../state/store";
+import { canGroup, canUngroup } from "../state/groups";
 import { TEXT_SIZE_PRESETS } from "../state/style";
 import type { Board, ToolName } from "../state/types";
 import { generatedGraphToBoard } from "../state/generatedGraph";
@@ -465,6 +466,21 @@ export async function mountEditor(
   );
   const sizePicker = h("div", { class: "size-picker" }, ...sizeButtons);
 
+  const groupBtn = h(
+    "button",
+    { class: "btn", title: "Group selection (⌘/Ctrl+G)", onclick: () => actions.groupSelection() },
+    "Group",
+  );
+  const ungroupBtn = h(
+    "button",
+    {
+      class: "btn",
+      title: "Ungroup selection (⌘/Ctrl+Shift+G)",
+      onclick: () => actions.ungroupSelection(),
+    },
+    "Ungroup",
+  );
+
   const deleteBtn = h(
     "button",
     { class: "btn btn--danger", title: "Delete selection (⌫)", onclick: () => actions.deleteSelection() },
@@ -476,6 +492,8 @@ export async function mountEditor(
     { class: "style-panel" },
     h("div", { class: "field" }, h("span", null, "Fill"), fillPicker.el),
     h("div", { class: "field" }, h("span", null, "Size"), sizePicker),
+    groupBtn,
+    ungroupBtn,
     deleteBtn,
   );
 
@@ -495,6 +513,8 @@ export async function mountEditor(
       btn.setAttribute("aria-pressed", String(active));
     });
     const hasSel = sel.shapes.size > 0 || sel.edges.size > 0;
+    groupBtn.style.display = canGroup(doc.board, sel) ? "" : "none";
+    ungroupBtn.style.display = canUngroup(doc.board, sel) ? "" : "none";
     deleteBtn.toggleAttribute("disabled", !hasSel);
     stylePanel.classList.toggle("style-panel--editing", hasSel);
   };

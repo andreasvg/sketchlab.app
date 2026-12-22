@@ -56,6 +56,9 @@ export function installMenu(actions: MenuActions): void {
         { role: "copy" },
         { role: "paste" },
         { role: "selectAll" },
+        { type: "separator" },
+        command("Group", "CmdOrCtrl+G", "group"),
+        command("Ungroup", "CmdOrCtrl+Shift+G", "ungroup"),
       ],
     },
     {

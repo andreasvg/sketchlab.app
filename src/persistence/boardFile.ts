@@ -45,6 +45,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isGroupList(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((g) => typeof g === "string"));
+}
+
 function isShape(value: unknown, id: ID): boolean {
   return (
     isRecord(value) &&
@@ -52,12 +56,14 @@ function isShape(value: unknown, id: ID): boolean {
     SHAPE_KINDS.has(value.kind as string) &&
     [value.x, value.y, value.w, value.h].every(Number.isFinite) &&
     typeof value.fill === "string" &&
-    typeof value.text === "string"
+    typeof value.text === "string" &&
+    isGroupList(value.groups)
   );
 }
 
 function isEdge(value: unknown, id: ID, shapes: Record<string, unknown>): boolean {
   if (!isRecord(value) || value.id !== id || typeof value.label !== "string") return false;
+  if (!isGroupList(value.groups)) return false;
   const end = (shape: unknown, x: unknown, y: unknown) =>
     shape === undefined
       ? Number.isFinite(x) && Number.isFinite(y)

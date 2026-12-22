@@ -20,6 +20,7 @@ import { elevationOf, floorElevation, floorOf, H_ARROW, H_PED } from "../render/
 import { DEFAULT_CODE_H, DEFAULT_CODE_W, defaultLabelFont } from "../render/shapeView";
 import * as actions from "../state/actions";
 import { averageCircleSize, DEFAULT_SIZE } from "../state/actions";
+import { canGroup, canUngroup, topGroup, withWholeGroups } from "../state/groups";
 import { copySelection, cutSelection, pasteClipboard } from "../state/clipboard";
 import { redo, undo } from "../state/history";
 import { DEFAULT_TEXT_FONT_SIZE } from "../state/style";
@@ -43,6 +44,8 @@ import { TextEditor } from "./textEditor";
 import { screenToWorld, screenToWorldAt, worldToScreen } from "./viewport";
 
 const ACCENT = 0x38bdf8;
+/** world-unit gap between a selected group's outline and its shapes */
+const GROUP_PAD = 14;
 const SELECT = 0xfacc15; // yellow — selection outline/handles, distinct from shape strokes
 const HANDLE = 9;
 const EDGE_HANDLE_R = 6;
@@ -316,6 +319,12 @@ export class Controller {
       { label: "Send Backward", hint: "[", onSelect: () => actions.sendBackward(ids) },
       { label: "Send to Back", hint: "-", onSelect: () => actions.sendToBack(ids) },
     ];
+    if (canGroup(doc.board, $selection.get())) {
+      items.push({ label: "Group", hint: "⌘/Ctrl+G", onSelect: actions.groupSelection });
+    }
+    if (canUngroup(doc.board, $selection.get())) {
+      items.push({ label: "Ungroup", hint: "⌘/Ctrl+Shift+G", onSelect: actions.ungroupSelection });
+    }
     // when the board has named floors, offer to move the selection onto each one
     const layers = doc.board.layers ?? [];
     if (layers.length > 1) {
@@ -426,7 +435,7 @@ export class Controller {
     const selectedEdgeSiblingIndex = sel.edges.size ? buildEdgeSiblingIndex(doc.board.edges) : undefined;
     for (const eid of sel.edges) {
       const e2 = doc.board.edges[eid];
-      if (!e2) continue;
+      if (!e2 || topGroup(e2)) continue; // a grouped line moves with its group instead
       const geo = resolveEdgeGeometry(doc.board.edges, doc.board.shapes, e2, selectedEdgeSiblingIndex);
       // free endpoint handles let you re-aim a floating line's ends
       if (e2.from === undefined) {
@@ -457,10 +466,7 @@ export class Controller {
     if (hit?.kind === "shape") {
       const hitShape = hit.id;
       if (e.shiftKey) {
-        const shapes = new Set(sel.shapes);
-        if (shapes.has(hitShape)) shapes.delete(hitShape);
-        else shapes.add(hitShape);
-        setSelection(shapes, sel.edges);
+        this.toggleSelected([hitShape], []);
         this.gesture = { kind: "none" };
       } else {
         if (!sel.shapes.has(hitShape)) setSelection([hitShape], []);
@@ -478,10 +484,7 @@ export class Controller {
     if (hit?.kind === "edge") {
       const hitEdge = hit.id;
       if (e.shiftKey) {
-        const edges = new Set(sel.edges);
-        if (edges.has(hitEdge)) edges.delete(hitEdge);
-        else edges.add(hitEdge);
-        setSelection(sel.shapes, edges);
+        this.toggleSelected([], [hitEdge]);
         this.gesture = { kind: "none" };
       } else {
         if (!sel.edges.has(hitEdge)) setSelection([], [hitEdge]);
@@ -505,6 +508,18 @@ export class Controller {
     };
     scene.requestRender();
   };
+
+  /** Shift-click: add the item (with the rest of its group) to the selection, or remove it. */
+  private toggleSelected(shapeIds: ID[], edgeIds: ID[]): void {
+    const unit = withWholeGroups(doc.board, shapeIds, edgeIds);
+    const sel = $selection.get();
+    const shapes = new Set(sel.shapes);
+    const edges = new Set(sel.edges);
+    const remove = shapeIds.some((id) => shapes.has(id)) || edgeIds.some((id) => edges.has(id));
+    for (const id of unit.shapes) remove ? shapes.delete(id) : shapes.add(id);
+    for (const id of unit.edges) remove ? edges.delete(id) : edges.add(id);
+    setSelection(shapes, edges);
+  }
 
   private onPointerMove = (e: PointerEvent): void => {
     const g = this.gesture;
@@ -951,6 +966,13 @@ export class Controller {
     if (meta && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       setSelection(Object.keys(doc.board.shapes), Object.keys(doc.board.edges));
+      return;
+    }
+
+    if (meta && (e.key === "g" || e.key === "G")) {
+      e.preventDefault();
+      if (e.shiftKey) actions.ungroupSelection();
+      else actions.groupSelection();
       return;
     }
 
@@ -1402,6 +1424,8 @@ export class Controller {
     for (const id of sel.shapes) {
       const s = doc.board.shapes[id];
       if (!s) continue;
+      // a selected group can reach onto a hidden floor
+      if (doc.board.layers?.[floorOf(s)]?.hidden) continue;
       if (!isShapeInViewport(s, proj, viewport)) continue;
       // circle/icon get a ring around the raised disc; rect/image a box around the
       // raised slab; text a box on the ground. Everything rides the shape's layer
@@ -1419,8 +1443,10 @@ export class Controller {
       }
       if (!pts.length) continue;
       this.tracePoly(g, pts);
-      g.stroke({ width: 2, color: SELECT });
+      // inside a group, the box around the whole group is the main outline
+      g.stroke(topGroup(s) ? { width: 1, color: SELECT, alpha: 0.5 } : { width: 2, color: SELECT });
     }
+    this.drawGroupBoxes(g);
 
     const single = this.singleSelectedShape();
     if (single && isShapeInViewport(single, proj, viewport)) {
@@ -1444,6 +1470,7 @@ export class Controller {
         g.lineTo(sp.x, sp.y);
       }
       g.stroke({ width: 4, color: SELECT, alpha: 0.55, cap: "round" });
+      if (topGroup(e)) continue; // no handles: they'd get in the way of dragging the group
       const ms = worldToScreen(geo.mid.x, geo.mid.y);
       g.circle(ms.x, ms.y, EDGE_HANDLE_R);
       g.fill(0x0b1220);
@@ -1514,6 +1541,45 @@ export class Controller {
         g.circle(gest.px, gest.py, 4);
         g.fill(ACCENT);
       }
+    }
+  }
+
+  /** A box around each selected group, one per floor the group has something on. */
+  private drawGroupBoxes(g: Graphics): void {
+    const sel = $selection.get();
+    const boxes = new Map<string, { floor: number; x0: number; y0: number; x1: number; y1: number }>();
+    const include = (group: ID, floor: number, x: number, y: number, w = 0, h = 0): void => {
+      if (doc.board.layers?.[floor]?.hidden) return;
+      const key = `${group}/${floor}`;
+      let b = boxes.get(key);
+      if (!b) boxes.set(key, (b = { floor, x0: x, y0: y, x1: x + w, y1: y + h }));
+      b.x0 = Math.min(b.x0, x);
+      b.y0 = Math.min(b.y0, y);
+      b.x1 = Math.max(b.x1, x + w);
+      b.y1 = Math.max(b.y1, y + h);
+    };
+    for (const id of sel.shapes) {
+      const s = doc.board.shapes[id];
+      const group = topGroup(s);
+      if (s && group) include(group, floorOf(s), s.x, s.y, s.w, s.h);
+    }
+    for (const id of sel.edges) {
+      const e = doc.board.edges[id];
+      const group = topGroup(e);
+      if (!e || !group) continue;
+      // only loose ends: an anchored end is already covered by its shape
+      const floor = e.layer ?? 0;
+      if (e.from === undefined) include(group, floor, e.x1 ?? 0, e.y1 ?? 0);
+      if (e.to === undefined) include(group, floor, e.x2 ?? 0, e.y2 ?? 0);
+    }
+    for (const b of boxes.values()) {
+      const x = b.x0 - GROUP_PAD;
+      const y = b.y0 - GROUP_PAD;
+      const box = { x, y, w: b.x1 + GROUP_PAD - x, h: b.y1 + GROUP_PAD - y } as Shape;
+      const pts = this.projGroundBox(box, floorElevation(b.floor) + H_PED);
+      if (!pts.length) continue;
+      this.tracePoly(g, pts);
+      g.stroke({ width: 2, color: SELECT });
     }
   }
 

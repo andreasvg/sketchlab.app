@@ -113,12 +113,31 @@ export function pasteClipboard(at?: Pt): void {
   const rebaseLayer = (layer: number | undefined): number =>
     Math.min(maxLayer, Math.max(0, (layer ?? 0) + layerDelta));
 
+  // The copy gets groups of its own, so it doesn't join the original's.
+  const groupMap = new Map<string, string>();
+  const copyGroups = (groups: string[] | undefined): { groups?: string[] } =>
+    groups
+      ? {
+          groups: groups.map((g) => {
+            if (!groupMap.has(g)) groupMap.set(g, uid());
+            return groupMap.get(g)!;
+          }),
+        }
+      : {};
+
   const idMap = new Map<string, string>();
   const newShapeIds: string[] = [];
   for (const s of clipShapes) {
     const nid = uid();
     idMap.set(s.id, nid);
-    doc.board.shapes[nid] = { ...s, id: nid, x: s.x + dx, y: s.y + dy, layer: rebaseLayer(s.layer) };
+    doc.board.shapes[nid] = {
+      ...s,
+      ...copyGroups(s.groups),
+      id: nid,
+      x: s.x + dx,
+      y: s.y + dy,
+      layer: rebaseLayer(s.layer),
+    };
     doc.board.order.push(nid);
     scene.addNode(nid);
     newShapeIds.push(nid);
@@ -144,7 +163,14 @@ export function pasteClipboard(at?: Pt): void {
     if (skip) continue;
 
     const nid = uid();
-    const clone: Edge = { ...e, id: nid, from, to, layer: rebaseLayer(e.layer) };
+    const clone: Edge = {
+      ...e,
+      ...copyGroups(e.groups),
+      id: nid,
+      from,
+      to,
+      layer: rebaseLayer(e.layer),
+    };
     // free endpoints move with the pasted copy so it doesn't sit on the original
     if (clone.from === undefined && clone.x1 !== undefined && clone.y1 !== undefined) {
       clone.x1 += dx;

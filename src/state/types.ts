@@ -33,6 +33,8 @@ export interface Shape {
    * to another named floor. Defaults to 0.
    */
   lift?: number;
+  /** ids of the groups this shape is in, innermost first (see state/groups.ts) */
+  groups?: ID[];
 }
 
 /** A named, rendered floor in the 3D stack. Index in Board.layers === Shape.layer. */
@@ -79,6 +81,8 @@ export interface Edge {
    * their shape's floor. Defaults to 0 (ground).
    */
   layer?: number;
+  /** ids of the groups this edge is in, innermost first (see state/groups.ts) */
+  groups?: ID[];
 }
 
 export interface Board {
