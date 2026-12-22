@@ -369,9 +369,12 @@ export class Controller {
       return;
     }
 
-    if (!world) return; // clicked above the horizon — no ground point to act on
+    // Above the horizon there's no ground point to act on — but a token on a high
+    // floor can still be drawn there, so the select tool carries on to hit-testing.
+    if (!world && tool !== "select") return;
 
     if (tool === "text") {
+      if (!world) return;
       this.placeText(world.x, world.y);
       return;
     }
@@ -465,7 +468,9 @@ export class Controller {
         // selection and newly drawn shapes land on the same floor
         const s = doc.board.shapes[hitShape];
         if (s) $activeLayer.set(floorOf(s));
-        this.gesture = { kind: "move", lastWX: world.x, lastWY: world.y, moved: false };
+        this.gesture = world
+          ? { kind: "move", lastWX: world.x, lastWY: world.y, moved: false }
+          : { kind: "none" }; // selectable, but no ground point to drag along
       }
       return;
     }
@@ -481,11 +486,14 @@ export class Controller {
       } else {
         if (!sel.edges.has(hitEdge)) setSelection([], [hitEdge]);
         // drag translates a floating line (a fully shape-anchored edge won't move)
-        this.gesture = { kind: "move", lastWX: world.x, lastWY: world.y, moved: false };
+        this.gesture = world
+          ? { kind: "move", lastWX: world.x, lastWY: world.y, moved: false }
+          : { kind: "none" }; // selectable, but no ground point to drag along
       }
       return;
     }
 
+    if (!world) return;
     if (!e.shiftKey) clearSelection();
     this.gesture = {
       kind: "marquee",
@@ -889,8 +897,6 @@ export class Controller {
 
   private onDblClick = (e: MouseEvent): void => {
     const p = this.local(e);
-    const world = screenToWorld(p.x, p.y);
-    if (!world) return;
     // editing is a selection-like action — target any floor's frontmost shape
     const hit = scene.hitTestTop(p, 8, false);
     if (hit?.kind === "shape") {
@@ -902,7 +908,8 @@ export class Controller {
       return;
     }
     // empty canvas -> create a text object and start typing
-    this.placeText(world.x, world.y);
+    const world = screenToWorld(p.x, p.y);
+    if (world) this.placeText(world.x, world.y);
   };
 
   // ---- keyboard ----

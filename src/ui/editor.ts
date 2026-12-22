@@ -209,6 +209,7 @@ export async function mountEditor(
     "button",
     {
       class: "btn btn--accent",
+      style: { display: "none" }, // hidden for now; remove this line to bring it back
       onclick: () => {
         const url = shareUrl(doc.board);
         if (navigator.clipboard) {
@@ -270,6 +271,7 @@ export async function mountEditor(
 
   const autoLayoutBtn = h("button", {
     class: "btn btn--icon",
+    style: { display: "none" }, // hidden for now; remove this line to bring it back
     title: "Auto layout",
     "aria-label": "Auto layout",
     html: ICON_AUTO_LAYOUT,
@@ -324,6 +326,7 @@ export async function mountEditor(
 
   const githubLink = h("a", {
     class: "btn btn--icon",
+    style: { display: "none" }, // hidden for now; remove this line to bring it back
     href: "https://github.com/webdevcody/sketchlab.app",
     target: "_blank",
     rel: "noopener noreferrer",
